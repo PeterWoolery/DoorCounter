@@ -5,7 +5,7 @@
 #include <algorithm>
 
 void cv_init(CVState& state) {
-    memset(&state, 0, sizeof(CVState));
+    state = CVState{};   // value-initialize — calls vector default ctor correctly
     state.next_id = 1;
 }
 

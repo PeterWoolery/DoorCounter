@@ -1,4 +1,4 @@
-// firmware/test/test_native/test_cv.cpp
+// firmware/test/test_cv/test_cv.cpp
 #include <unity.h>
 #include <string.h>
 #include "cv.h"

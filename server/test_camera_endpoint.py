@@ -89,3 +89,12 @@ def test_entries_exits_stored_correctly():
     assert row[0] == 42
     assert row[1] == 39
     assert row[2] == "retailer-123"
+
+
+def test_negative_counts_rejected():
+    """Pydantic should reject negative entries/exits."""
+    from pydantic import ValidationError
+    from server.camera_endpoint import CameraRecord
+    with pytest.raises(ValidationError):
+        CameraRecord(period_start=1712000000, period_end=1712003600,
+                     entries=-1, exits=0)

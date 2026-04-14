@@ -1,6 +1,7 @@
 // firmware/src/main.cpp
 #include <Arduino.h>
 #include <WiFi.h>
+#include <ArduinoOTA.h>
 #include "config.h"
 #include "provisioning.h"
 #include "camera.h"
@@ -139,7 +140,16 @@ void setup() {
         while (true) delay(1000);
     }
 
+    reporter_init();
+
     ble_scanner_start();
+
+    // OTA update support
+    ArduinoOTA.setHostname(g_cfg.device_id.c_str());
+    ArduinoOTA.onStart([]() { ble_scanner_pause(); });
+    ArduinoOTA.onEnd([]()   { ble_scanner_resume(); ESP.restart(); });
+    ArduinoOTA.onError([](ota_error_t e) { ble_scanner_resume(); });
+    ArduinoOTA.begin();
 
     s_cv_mutex = xSemaphoreCreateMutex();
 
@@ -148,6 +158,7 @@ void setup() {
 }
 
 void loop() {
+    ArduinoOTA.handle();
     check_factory_reset();
 
     if (WiFi.status() != WL_CONNECTED) {

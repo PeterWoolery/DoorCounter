@@ -14,6 +14,7 @@ struct CameraHourlyRecord {
 static const int    REPORTER_MAX_BUFFER = 24;
 static const char*  REPORTER_API_HOST   = "https://logs.research.bike";
 
+void reporter_init();
 void reporter_submit_camera(const DeviceConfig& cfg, const CameraHourlyRecord& rec);
 void reporter_submit_ble(const DeviceConfig& cfg, const BLEHourlyRecord& rec);
 void reporter_heartbeat(const DeviceConfig& cfg, uint32_t uptime_s, int wifi_rssi);

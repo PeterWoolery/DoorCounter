@@ -34,7 +34,7 @@ def build_nvs_csv(device_id, location_id, hmac_secret,
         f"device_id,data,string,{device_id}",
         f"location_id,data,string,{location_id}",
         f"hmac_secret,data,string,{hmac_secret}",
-        f"line_offset,data,u8,{line_offset}",
+        f"line_offset,data,u32,{line_offset}",
     ]
     if wifi_ssid is not None:
         rows.append(f"wifi_ssid,data,string,{wifi_ssid}")

@@ -12,7 +12,7 @@ struct CameraHourlyRecord {
 };
 
 static const int    REPORTER_MAX_BUFFER = 24;
-static const char*  REPORTER_API_HOST   = "https://logs.research.bike";
+static const char*  REPORTER_API_HOST   = "http://logs.research.bike";
 
 void reporter_init();
 void reporter_submit_camera(const DeviceConfig& cfg, const CameraHourlyRecord& rec);

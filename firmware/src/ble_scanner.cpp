@@ -51,6 +51,7 @@ class ScanCallback : public NimBLEAdvertisedDeviceCallbacks {
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_seen.find(hash);
         if (it == s_seen.end()) {
+            Serial.printf("[BLE] new device: %s (rssi %d)\n", hash.c_str(), rssi);
             s_seen[hash] = {rssi, 1};
         } else {
             it->second.rssi_sum += rssi;
@@ -75,8 +76,18 @@ void ble_scanner_start() {
     s_scan->start(0, nullptr, false); // 0 = continuous
 }
 
-void ble_scanner_pause() { if (s_scan) s_scan->stop(); }
+void ble_scanner_pause()  { if (s_scan) s_scan->stop(); }
 void ble_scanner_resume() { if (s_scan) s_scan->start(0, nullptr, false); }
+
+void ble_scanner_deinit() {
+    if (s_scan) s_scan->stop();
+    s_scan = nullptr;
+    NimBLEDevice::deinit(true); // frees NimBLE heap (~25KB)
+}
+
+void ble_scanner_reinit() {
+    ble_scanner_start(); // re-init stack and restart scan
+}
 
 BLEHourlyRecord ble_scanner_collect(uint32_t period_start, uint32_t period_end) {
     // Swap accumulators under lock — minimise time with lock held

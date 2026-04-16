@@ -17,9 +17,13 @@ struct BLEHourlyRecord {
 // Start continuous passive BLE scan (call once at boot).
 void ble_scanner_start();
 
-// Pause scan for ~3s during HTTP upload.
+// Pause/resume scan (lightweight — stack stays initialized).
 void ble_scanner_pause();
 void ble_scanner_resume();
+
+// Full deinit/reinit — frees ~25KB NimBLE heap for SSL, then restarts scan.
+void ble_scanner_deinit();
+void ble_scanner_reinit();
 
 // Collect current hour's record and reset accumulators. Thread-safe.
 BLEHourlyRecord ble_scanner_collect(uint32_t period_start, uint32_t period_end);

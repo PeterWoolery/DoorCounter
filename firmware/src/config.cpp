@@ -13,7 +13,6 @@ bool config_load(DeviceConfig& cfg) {
     cfg.hmac_secret = prefs.getString("hmac_secret", "");
     cfg.wifi_ssid   = prefs.getString("wifi_ssid", "");
     cfg.wifi_pass   = prefs.getString("wifi_pass", "");
-    cfg.line_offset = (uint8_t)prefs.getUInt("line_offset", 50);
 
     prefs.end();
 

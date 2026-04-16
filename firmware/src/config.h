@@ -9,7 +9,6 @@ struct DeviceConfig {
     String hmac_secret;    // 32-byte hex string
     String wifi_ssid;
     String wifi_pass;
-    uint8_t line_offset;   // 0-100, percent of frame height for virtual line
 };
 
 // Load all config from NVS. Returns false if device_id/location_id/hmac_secret missing.

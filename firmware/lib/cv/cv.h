@@ -7,11 +7,6 @@ static const int CV_W = 96;
 static const int CV_H = 96;
 static const int CV_PIXELS = CV_W * CV_H;
 
-static const uint8_t CV_DIFF_THRESH = 30;
-static const int CV_MIN_BLOB_PX = 64;
-static const float CV_MAX_MOVE = 15.0f;
-static const int CV_MAX_MISSED = 10;
-
 struct CVTrack {
     int   id;
     float x, y;
@@ -46,5 +41,5 @@ struct CVResult {
 };
 
 void cv_init(CVState& state);
-CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t line_pct);
+CVResult cv_process(CVState& state, const uint8_t* frame);
 void cv_reset_counts(CVState& state);

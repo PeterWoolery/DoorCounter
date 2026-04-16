@@ -45,7 +45,7 @@ static void task_camera(void*) {
     while (true) {
         if (camera_capture_96(frame)) {
             if (xSemaphoreTake(s_cv_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                CVResult r = cv_process(g_cv, frame, g_cfg.line_offset);
+                CVResult r = cv_process(g_cv, frame);
                 if (r.entries_delta) Serial.printf("[CV] entry +%d (total %d)\n", r.entries_delta, g_cv.entries);
                 if (r.exits_delta)   Serial.printf("[CV] exit  +%d (total %d)\n", r.exits_delta,  g_cv.exits);
                 xSemaphoreGive(s_cv_mutex);
@@ -140,6 +140,11 @@ void setup() {
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
 
     cv_init(g_cv);
+    if (config_load_tuning(g_cv.tuning)) {
+        Serial.printf("[CFG] tuning loaded from NVS, cfg_version=%u\n", g_cv.tuning.cfg_version);
+    } else {
+        Serial.println("[CFG] no persisted tuning, using defaults");
+    }
 
     if (!camera_init()) {
         Serial.println("FATAL: camera init failed");

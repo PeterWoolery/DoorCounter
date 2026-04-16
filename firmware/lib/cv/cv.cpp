@@ -15,6 +15,12 @@ void cv_init(CVState& state) {
     state.tracks.clear();
     state.entries = 0;
     state.exits   = 0;
+    state.tuning.diff_thresh = CV_DIFF_THRESH;
+    state.tuning.min_blob_px = CV_MIN_BLOB_PX;
+    state.tuning.max_move    = CV_MAX_MOVE;
+    state.tuning.max_missed  = CV_MAX_MISSED;
+    state.tuning.line_offset = 50;
+    state.tuning.cfg_version = 0;
 }
 
 void cv_reset_counts(CVState& state) {

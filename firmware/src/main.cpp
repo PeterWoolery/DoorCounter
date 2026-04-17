@@ -55,12 +55,27 @@ static void check_factory_reset() {
 // Camera + CV task — runs on core 1 at 5 fps
 static void task_camera(void*) {
     static uint8_t frame[CV_PIXELS];  // static: avoids 9KB on task stack
+    int last_logged_track_id = 0;     // diagnostic: log each new track once
     while (true) {
         if (camera_capture_96(frame)) {
             if (xSemaphoreTake(s_cv_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
                 CVResult r = cv_process(g_cv, frame, g_cfg.line_offset);
-                if (r.entries_delta) Serial.printf("[CV] entry +%d (total %d)\n", r.entries_delta, g_cv.entries);
-                if (r.exits_delta)   Serial.printf("[CV] exit  +%d (total %d)\n", r.exits_delta,  g_cv.exits);
+                for (const auto& t : g_cv.tracks) {
+                    if (t.id > last_logged_track_id) {
+                        last_logged_track_id = t.id;
+                        Serial.printf("[CV] spawn id=%d y=%.1f\n", t.id, t.spawn_y);
+                    }
+                }
+                if (r.fg_count > 0) {
+                    Serial.printf("[F] n=%d y=%d..%d c=%.1f\n",
+                        r.fg_count, r.fg_min_y, r.fg_max_y, r.fg_centroid_y);
+                }
+                if (r.entries_delta) Serial.printf("[CV] entry +%d (total %d) first=%.1f min=%.1f max=%.1f last=%.1f dur=%d\n",
+                    r.entries_delta, g_cv.entries,
+                    r.fire_first_c, r.fire_min_c, r.fire_max_c, r.fire_last_c, r.fire_duration);
+                if (r.exits_delta)   Serial.printf("[CV] exit  +%d (total %d) first=%.1f min=%.1f max=%.1f last=%.1f dur=%d\n",
+                    r.exits_delta,  g_cv.exits,
+                    r.fire_first_c, r.fire_min_c, r.fire_max_c, r.fire_last_c, r.fire_duration);
                 xSemaphoreGive(s_cv_mutex);
                 if (r.entries_delta) led_blink_pattern(1);
                 if (r.exits_delta)   led_blink_pattern(2);

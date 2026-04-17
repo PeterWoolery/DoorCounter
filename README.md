@@ -21,7 +21,7 @@ pio run -t upload --upload-port /dev/ttyUSB0
 
 | Module | Behavior |
 |--------|----------|
-| CV pipeline | 5 fps, 96×96 grayscale, blob tracking, line-crossing count |
+| CV pipeline | 5 fps, 96×96 grayscale, blob tracking, line-crossing count with per-direction cooldown |
 | BLE scanner | Continuous passive scan; deinits during hourly upload to free heap |
 | Reporter | Hourly HMAC-signed POST; 60s boot report for fast connectivity check |
 | Provisioning | Captive portal AP on first boot for WiFi setup |
@@ -31,6 +31,17 @@ pio run -t upload --upload-port /dev/ttyUSB0
 
 - **First report**: 60 seconds after NTP sync (connectivity check)
 - **Subsequent reports**: every 3600 seconds
+
+### Crossing cooldown
+
+To suppress double-counts from track churn (a blob briefly dropping below the
+minimum-blob-pixel threshold, causing the tracker to kill and respawn a track
+that then re-crosses the line), each direction enforces a cooldown window
+between counted crossings. Default: `CV_CROSSING_COOLDOWN_FRAMES = 5`, which
+suppresses any second crossing in the same direction whose frame gap is `< 5`
+— ≈0.8s at 5 fps. Entries and exits maintain separate cooldowns, so a real entry
+immediately followed by a real exit still counts both. See
+`firmware/lib/cv/cv.h`.
 
 ## Operator Setup
 

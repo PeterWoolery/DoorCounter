@@ -12,6 +12,12 @@ static const int CV_MIN_BLOB_PX = 64;
 static const float CV_MAX_MOVE = 15.0f;
 static const int CV_MAX_MISSED = 10;
 
+// Per-direction crossing cooldown. Any same-direction crossing whose frame gap
+// is strictly less than this value is dropped. At 5 fps, a value of 5 → ≈0.8s
+// suppression window. Purpose: mask track churn (blob briefly drops below
+// min_blob_px, track dies & respawns, re-crosses).
+static const uint32_t CV_CROSSING_COOLDOWN_FRAMES = 5;
+
 struct CVTrack {
     int   id;
     float x, y;
@@ -28,6 +34,8 @@ struct CVState {
     std::vector<CVTrack> tracks;
     int entries;
     int exits;
+    uint32_t last_entry_frame; // 0 = never; frame_index of last counted entry
+    uint32_t last_exit_frame;  // 0 = never; frame_index of last counted exit
 };
 
 struct CVResult {

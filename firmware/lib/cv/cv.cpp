@@ -15,6 +15,8 @@ void cv_init(CVState& state) {
     state.tracks.clear();
     state.entries = 0;
     state.exits   = 0;
+    state.last_entry_frame = 0;
+    state.last_exit_frame  = 0;
 }
 
 void cv_reset_counts(CVState& state) {
@@ -160,12 +162,22 @@ CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t line_pct) {
         if (now_above != track.above_line) {
             if (!now_above) {
                 // was above, now below → entry
-                state.entries++;
-                result.entries_delta++;
+                bool in_cooldown = state.last_entry_frame != 0 &&
+                    (state.frame_index - state.last_entry_frame) < CV_CROSSING_COOLDOWN_FRAMES;
+                if (!in_cooldown) {
+                    state.entries++;
+                    result.entries_delta++;
+                    state.last_entry_frame = state.frame_index;
+                }
             } else {
                 // was below, now above → exit
-                state.exits++;
-                result.exits_delta++;
+                bool in_cooldown = state.last_exit_frame != 0 &&
+                    (state.frame_index - state.last_exit_frame) < CV_CROSSING_COOLDOWN_FRAMES;
+                if (!in_cooldown) {
+                    state.exits++;
+                    result.exits_delta++;
+                    state.last_exit_frame = state.frame_index;
+                }
             }
         }
         track.above_line = now_above;

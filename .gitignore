@@ -1,1 +1,4 @@
 .worktrees/
+.agent/
+firmware/.pio/
+graphify-out/

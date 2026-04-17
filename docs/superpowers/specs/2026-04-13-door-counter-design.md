@@ -12,7 +12,7 @@
 ```
 [TimerCamera-F Device]
   ├── Provisioning module   — captive portal AP on first boot
-  ├── Config store          — NVS: device_id, location_id, HMAC secret, WiFi creds, line_offset
+  ├── Config store          — NVS: device_id, location_id, HMAC secret, WiFi creds, CV tuning (server-pushed)
   ├── Camera + CV module    — captures frames, runs line-crossing counter
   ├── BLE scanner           — continuous passive scan (WiFi coexistence mode)
   ├── Report buffer         — accumulates counts in RAM, flushes hourly
@@ -65,7 +65,12 @@ Writes directly to NVS over serial. WiFi credentials are optional — if omitted
 | `hmac_secret` | Operator      | Yes                 |
 | `wifi_ssid`   | User/operator | Yes                 |
 | `wifi_pass`   | User/operator | Yes                 |
-| `line_offset` | Default 50%   | No                  |
+
+CV tuning (`cv_diff`, `cv_blob`, `cv_move`, `cv_miss`, `cv_line`, `cv_ver`) lives in the same namespace but is set at runtime by the backend via heartbeat-response push — see §2.1. On first boot with no pushed config, compiled defaults apply.
+
+### 2.1 Runtime tuning (server push)
+
+The backend may include a `config` object in the `POST /api/v1/heartbeat` response to update per-device CV parameters. The device validates, persists to NVS, and applies atomically under mutex. Stale (`cfg_version ≤ stored`), malformed, or out-of-range updates are rejected. See `README.md` → "Runtime Configuration" for the full wire contract, field ranges, and trust-model caveat (plain HTTP; HMAC signs requests only).
 
 ### Factory reset
 

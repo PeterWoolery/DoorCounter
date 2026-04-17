@@ -43,3 +43,7 @@ struct CVResult {
 void cv_init(CVState& state);
 CVResult cv_process(CVState& state, const uint8_t* frame);
 void cv_reset_counts(CVState& state);
+
+// Pure validator: returns true iff all tunable fields are in range and
+// cfg_version is non-zero. No Arduino deps — safe for native tests.
+bool cv_tuning_validate(const CVTuning& t);

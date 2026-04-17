@@ -36,6 +36,16 @@ void cv_reset_counts(CVState& state) {
     state.exits   = 0;
 }
 
+bool cv_tuning_validate(const CVTuning& t) {
+    if (t.cfg_version == 0) return false;
+    if (t.diff_thresh < 5   || t.diff_thresh > 120)  return false;
+    if (t.min_blob_px < 16  || t.min_blob_px > 4096) return false;
+    if (t.max_move    < 2.0f || t.max_move   > 50.0f) return false;
+    if (t.max_missed  < 1   || t.max_missed  > 60)   return false;
+    if (t.line_offset > 100)                         return false; // uint8, min 0
+    return true;
+}
+
 struct Point { int x, y; };
 
 // Note: queue may grow to CV_PIXELS entries (~72KB) on large blobs.

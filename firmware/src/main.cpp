@@ -6,6 +6,7 @@
 #include "provisioning.h"
 #include "camera.h"
 #include "cv.h"
+#include "cv_apply.h"
 #include "ble_scanner.h"
 #include "reporter.h"
 
@@ -23,6 +24,27 @@
 static DeviceConfig     g_cfg;
 static CVState          g_cv;
 static SemaphoreHandle_t s_cv_mutex = nullptr;
+
+// cv_apply.h definitions — live here because they need g_cv + s_cv_mutex.
+void cv_apply_tuning(const CVTuning& incoming) {
+    if (!s_cv_mutex) return; // pre-init guard
+    if (xSemaphoreTake(s_cv_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        g_cv.tuning = incoming;
+        xSemaphoreGive(s_cv_mutex);
+    } else {
+        Serial.println("[CFG] apply skipped (mutex busy)");
+    }
+}
+
+void cv_get_tuning(CVTuning& out) {
+    if (!s_cv_mutex) return;
+    if (xSemaphoreTake(s_cv_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        out = g_cv.tuning;
+        xSemaphoreGive(s_cv_mutex);
+    } else {
+        Serial.println("[CFG] get_tuning skipped (mutex busy)");
+    }
+}
 
 // LED: simple on/off — blink patterns can be added later
 static void led_set(bool on) { digitalWrite(LED_PIN, on ? HIGH : LOW); }

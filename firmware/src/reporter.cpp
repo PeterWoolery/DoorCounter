@@ -236,12 +236,12 @@ void reporter_heartbeat(const DeviceConfig& cfg, uint32_t uptime_s, int wifi_rss
         return;
     }
 
-    cv_apply_tuning(candidate);
     if (!config_save_tuning(candidate)) {
-        Serial.printf("[CFG] applied v=%u but NVS save failed\n", (unsigned)new_ver);
-    } else {
-        Serial.printf("[CFG] applied v=%u\n", (unsigned)new_ver);
+        Serial.printf("[CFG] rejected v=%u: NVS save failed\n", (unsigned)new_ver);
+        return;
     }
+    cv_apply_tuning(candidate);
+    Serial.printf("[CFG] applied v=%u\n", (unsigned)new_ver);
 }
 
 void reporter_flush(const DeviceConfig& cfg) {

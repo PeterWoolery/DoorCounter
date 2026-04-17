@@ -37,6 +37,7 @@ void cv_apply_tuning(const CVTuning& incoming) {
 }
 
 void cv_get_tuning(CVTuning& out) {
+    out = CVTuning{};
     if (!s_cv_mutex) return;
     if (xSemaphoreTake(s_cv_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
         out = g_cv.tuning;

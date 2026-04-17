@@ -151,36 +151,46 @@ CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t line_pct) {
         t.id         = state.next_id++;
         t.x          = centroids[i].first;
         t.y          = centroids[i].second;
+        t.spawn_y    = t.y;
         t.above_line = (t.y < line_y);
+        t.counted    = false;
         t.missed     = 0;
         state.tracks.push_back(t);
     }
-    // Line crossing check
+    // Directional crossing check. A track counts at most once, and only if it
+    // spawned clearly on one side of the line AND is now clearly on the other.
+    // This rejects blobs that wobble around the line (shadows, body straddling
+    // the line, track churn at spawn) — only a true traversal fires an event.
     for (auto& track : state.tracks) {
-        if (track.missed > 0) continue; // only check tracks matched this frame
-        bool now_above = (track.y < line_y);
-        if (now_above != track.above_line) {
-            if (!now_above) {
-                // was above, now below → entry
-                bool in_cooldown = state.last_entry_frame != 0 &&
-                    (state.frame_index - state.last_entry_frame) < CV_CROSSING_COOLDOWN_FRAMES;
-                if (!in_cooldown) {
-                    state.entries++;
-                    result.entries_delta++;
-                    state.last_entry_frame = state.frame_index;
-                }
-            } else {
-                // was below, now above → exit
-                bool in_cooldown = state.last_exit_frame != 0 &&
-                    (state.frame_index - state.last_exit_frame) < CV_CROSSING_COOLDOWN_FRAMES;
-                if (!in_cooldown) {
-                    state.exits++;
-                    result.exits_delta++;
-                    state.last_exit_frame = state.frame_index;
-                }
+        if (track.missed > 0)       continue; // only check tracks matched this frame
+        if (track.counted)          continue; // one track = one trip
+
+        bool spawned_above = track.spawn_y < (line_y - CV_TRAVERSAL_MARGIN_PX);
+        bool spawned_below = track.spawn_y > (line_y + CV_TRAVERSAL_MARGIN_PX);
+        bool now_above_firm = track.y   < (line_y - CV_TRAVERSAL_MARGIN_PX);
+        bool now_below_firm = track.y   > (line_y + CV_TRAVERSAL_MARGIN_PX);
+
+        if (spawned_above && now_below_firm) {
+            bool in_cooldown = state.last_entry_frame != 0 &&
+                (state.frame_index - state.last_entry_frame) < CV_CROSSING_COOLDOWN_FRAMES;
+            if (!in_cooldown) {
+                state.entries++;
+                result.entries_delta++;
+                state.last_entry_frame = state.frame_index;
+                track.counted = true;
+            }
+        } else if (spawned_below && now_above_firm) {
+            bool in_cooldown = state.last_exit_frame != 0 &&
+                (state.frame_index - state.last_exit_frame) < CV_CROSSING_COOLDOWN_FRAMES;
+            if (!in_cooldown) {
+                state.exits++;
+                result.exits_delta++;
+                state.last_exit_frame = state.frame_index;
+                track.counted = true;
             }
         }
-        track.above_line = now_above;
+
+        track.above_line = (track.y < line_y);
     }
 
     return result;

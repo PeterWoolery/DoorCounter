@@ -24,8 +24,21 @@ static DeviceConfig     g_cfg;
 static CVState          g_cv;
 static SemaphoreHandle_t s_cv_mutex = nullptr;
 
-// LED: simple on/off — blink patterns can be added later
 static void led_set(bool on) { digitalWrite(LED_PIN, on ? HIGH : LOW); }
+
+// Non-blocking-ish detection blink. Saves and restores the current LED state
+// so it doesn't clobber upload/no-wifi indicators. Total duration: ~60ms per
+// pulse + 80ms gap between pulses.
+static void led_blink_pattern(int pulses) {
+    bool prev = digitalRead(LED_PIN);
+    for (int i = 0; i < pulses; i++) {
+        led_set(true);
+        vTaskDelay(pdMS_TO_TICKS(60));
+        led_set(false);
+        if (i < pulses - 1) vTaskDelay(pdMS_TO_TICKS(80));
+    }
+    led_set(prev);
+}
 
 static void check_factory_reset() {
     if (digitalRead(BUTTON_PIN) != LOW) return;
@@ -49,6 +62,8 @@ static void task_camera(void*) {
                 if (r.entries_delta) Serial.printf("[CV] entry +%d (total %d)\n", r.entries_delta, g_cv.entries);
                 if (r.exits_delta)   Serial.printf("[CV] exit  +%d (total %d)\n", r.exits_delta,  g_cv.exits);
                 xSemaphoreGive(s_cv_mutex);
+                if (r.entries_delta) led_blink_pattern(1);
+                if (r.exits_delta)   led_blink_pattern(2);
             }
         }
         vTaskDelay(pdMS_TO_TICKS(CAM_INTERVAL_MS));

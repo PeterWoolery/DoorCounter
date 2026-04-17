@@ -12,6 +12,12 @@ static const int CV_MIN_BLOB_PX = 64;
 static const float CV_MAX_MOVE = 15.0f;
 static const int CV_MAX_MISSED = 10;
 
+// Directional counting margin: a track only counts if it spawned and is now
+// both at least this far from the line (in pixels). Prevents counting blobs
+// that wobble around the line or spawn on top of it. Value chosen at ~15% of
+// the 96px frame: 14px ≈ the typical torso half-width overhead.
+static const float CV_TRAVERSAL_MARGIN_PX = 14.0f;
+
 // Per-direction crossing cooldown. Any same-direction crossing whose frame gap
 // is strictly less than this value is dropped. At 5 fps, a value of 5 → ≈0.8s
 // suppression window. Purpose: mask track churn (blob briefly drops below
@@ -21,7 +27,9 @@ static const uint32_t CV_CROSSING_COOLDOWN_FRAMES = 5;
 struct CVTrack {
     int   id;
     float x, y;
+    float spawn_y;    // y at track creation — used for directional counting
     bool  above_line;
+    bool  counted;    // fires at most once per track (one track = one trip)
     int   missed;
 };
 

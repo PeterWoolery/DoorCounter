@@ -102,7 +102,11 @@ void event_log_init() {
 void event_log_write(EventLogTag tag, uint16_t data0, uint16_t data1) {
 #ifdef ARDUINO
     if (!s_ok) return;
-    if (s_mutex) xSemaphoreTake(s_mutex, portMAX_DELAY);
+    // Bounded wait: skip on contention rather than stall the calling task.
+    // This matters because event_log_write runs from the WiFi event task
+    // (priority 23); blocking it on a 10-100ms NVS write can overflow the
+    // event queue. Diagnostic loss is preferable to dropped WiFi events.
+    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return;
     EventLogEntry e = {};
     time_t now = time(nullptr);
     e.ts_unix  = (now > NTP_SYNC_THRESHOLD) ? (uint32_t)now : 0;
@@ -132,7 +136,9 @@ void event_log_write(EventLogTag tag, uint16_t data0, uint16_t data1) {
 size_t event_log_read_recent(EventLogEntry* out, size_t max_entries) {
 #ifdef ARDUINO
     if (!s_ok) return 0;
-    if (s_mutex) xSemaphoreTake(s_mutex, portMAX_DELAY);
+    // Bounded wait to match event_log_write. Reads are slower (32 NVS gets),
+    // but returning 0 entries under contention beats blocking the caller.
+    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return 0;
 #endif
     uint32_t head = g_head;
     uint32_t cnt  = g_cnt;

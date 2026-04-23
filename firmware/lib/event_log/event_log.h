@@ -35,6 +35,12 @@ static_assert(sizeof(EventLogEntry) == 32, "EventLogEntry must be 32 bytes");
 // NVS-backed 32-slot ring buffer. Safe to call before NTP sync.
 // Call exactly once from application setup, before any task writes events.
 void event_log_init();
+
+// Safe to call from any FreeRTOS task after event_log_init().
+// Bounded mutex wait (~50ms) — will silently skip on contention rather than
+// block the calling task. Acceptable for diagnostic logging.
 void event_log_write(EventLogTag tag, uint16_t data0 = 0, uint16_t data1 = 0);
+
+// Same bounded-wait contract as event_log_write: returns 0 on mutex timeout.
 size_t event_log_read_recent(EventLogEntry* out, size_t max_entries);
 uint16_t event_log_path_hash(const char* path);  // fnv1a16 — exposed for tests

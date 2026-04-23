@@ -8,6 +8,7 @@
 #include <vector>
 #include <time.h>
 #include <freertos/semphr.h>
+#include <esp_task_wdt.h>
 
 static std::vector<CameraHourlyRecord> s_cam_buf;
 static std::vector<BLEHourlyRecord>    s_ble_buf;
@@ -53,12 +54,14 @@ static bool post_json_once(const DeviceConfig& cfg, const char* path, const Stri
 }
 
 static bool post_json(const DeviceConfig& cfg, const char* path, const String& body) {
-    // 3 attempts with 0/2s/5s delays. Total worst case ~ 2x(5+10)s + 7s = 37s;
-    // acceptable for an hourly task and within the 30s TWDT once Task 6 lands
-    // IF TWDT is fed between attempts (see Task 6).
+    // 3 attempts. Worst case per call: 3 × (5s connect + 10s response) + 0 + 2 + 5 = 52s.
+    // TWDT is fed before the backoff delay and before each attempt so the 30s
+    // timeout doesn't fire mid-sequence.
     static const uint16_t DELAYS_MS[] = { 0, 2000, 5000 };
     for (int i = 0; i < 3; i++) {
+        esp_task_wdt_reset();
         if (DELAYS_MS[i]) vTaskDelay(pdMS_TO_TICKS(DELAYS_MS[i]));
+        esp_task_wdt_reset();
         if (post_json_once(cfg, path, body)) return true;
     }
     return false;

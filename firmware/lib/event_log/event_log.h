@@ -27,8 +27,8 @@ struct EventLogEntry {
     uint16_t data0;
     uint16_t data1;
     uint8_t  tag;         // EventLogTag
-    uint8_t  seq;         // rolling sequence, wraps
-    uint8_t  _pad[18];    // pad to 32 bytes for fixed slot size
+    uint32_t seq;         // widened; survives multi-year event rates
+    uint8_t  _pad[15];    // pad to 32 bytes for fixed slot size
 } __attribute__((packed));
 static_assert(sizeof(EventLogEntry) == 32, "EventLogEntry must be 32 bytes");
 

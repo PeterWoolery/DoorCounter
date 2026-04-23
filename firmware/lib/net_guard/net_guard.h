@@ -7,7 +7,7 @@
 uint32_t net_guard_next_backoff_ms(uint32_t attempt);
 
 #ifdef ARDUINO
-#include "config.h"
+struct DeviceConfig;  // forward-decl; only net_guard_start needs the full type
 
 // Registers WiFi.onEvent() handler and starts auto-reconnect loop.
 // Must be called once after WiFi.begin() succeeds.

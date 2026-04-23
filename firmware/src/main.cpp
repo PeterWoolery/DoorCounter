@@ -169,6 +169,7 @@ void setup() {
 
     if (!config_load(g_cfg)) {
         Serial.println("FATAL: device_id/location_id/hmac_secret not provisioned");
+        event_log_write(EVT_REBOOT, REBOOT_FATAL_CONFIG, 0);
         while (true) { delay(500); led_set(!digitalRead(LED_PIN)); } // fast blink
     }
 
@@ -203,6 +204,7 @@ void setup() {
 
     if (!camera_init()) {
         Serial.println("FATAL: camera init failed");
+        event_log_write(EVT_REBOOT, REBOOT_FATAL_CAMERA, 0);
         while (true) delay(1000);
     }
 

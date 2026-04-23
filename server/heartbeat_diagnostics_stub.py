@@ -122,4 +122,6 @@ REBOOT_REASON_DECODER = {
     2: "FACTORY_RESET",
     3: "OTA",
     4: "WIFI_REPROV",
+    5: "FATAL_CONFIG",
+    6: "FATAL_CAMERA",
 }

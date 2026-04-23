@@ -19,6 +19,8 @@ enum RebootReason : uint8_t {
     REBOOT_FACTORY_RESET  = 2,
     REBOOT_OTA            = 3,
     REBOOT_WIFI_REPROV    = 4,
+    REBOOT_FATAL_CONFIG   = 5,
+    REBOOT_FATAL_CAMERA   = 6,
 };
 
 struct EventLogEntry {

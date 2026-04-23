@@ -27,6 +27,11 @@
       g_head = 0;
       g_cnt  = 0;
   }
+  extern "C" void event_log_test_simulate_reboot() {
+      // Simulate device reboot: clear in-RAM state, keep persistent slots.
+      g_head = 0;
+      g_cnt  = 0;
+  }
 #endif
 
 static const size_t SLOTS     = 32;
@@ -69,6 +74,7 @@ void event_log_init() {
         Serial.println("[evlog] NVS begin failed");
         return;
     }
+#endif
     // Scan all 32 slots; locate the one with the largest seq.
     // Empty log: every slot tag == 0 (not a valid EventLogTag, which starts at 1).
     uint32_t max_seq = 0;
@@ -91,9 +97,6 @@ void event_log_init() {
         g_head = 0;
         g_cnt  = 0;
     }
-#else
-    // nothing
-#endif
 }
 
 void event_log_write(EventLogTag tag, uint16_t data0, uint16_t data1) {

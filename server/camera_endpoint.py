@@ -11,7 +11,7 @@ import sqlite3
 from typing import List
 
 from fastapi import Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class CameraRecord(BaseModel):
@@ -19,6 +19,12 @@ class CameraRecord(BaseModel):
     period_end: int
     entries: int = Field(ge=0)
     exits: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _period_order(self):
+        if self.period_end <= self.period_start:
+            raise ValueError("period_end must be strictly greater than period_start")
+        return self
 
 
 class CameraEventsRequest(BaseModel):

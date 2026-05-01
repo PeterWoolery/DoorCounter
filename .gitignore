@@ -1,6 +1,9 @@
 .worktrees/
 .agent/
 .claude/
+.adversarial-review/
 graphify-out/
 firmware/.pio/
 *.log
+*secret*
+__pycache__/

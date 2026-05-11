@@ -11,6 +11,7 @@
 #include "event_log.h"
 #include "net_guard.h"
 #include "version.h"
+#include "ota_updater.h"
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 
@@ -91,6 +92,15 @@ static void task_camera(void*) {
         }
         vTaskDelay(pdMS_TO_TICKS(CAM_INTERVAL_MS));
         esp_task_wdt_reset();
+    }
+}
+
+static void ota_task(void*) {
+    for (;;) {
+        if (WiFi.isConnected()) {
+            ota_updater_check_and_apply();
+        }
+        vTaskDelay(pdMS_TO_TICKS(21600000UL)); // 6 hours
     }
 }
 
@@ -270,6 +280,16 @@ void setup() {
 
     xTaskCreatePinnedToCore(task_camera,   "cam",  8192, nullptr, 2, nullptr, 1);
     xTaskCreatePinnedToCore(task_reporter, "rep",  8192, nullptr, 1, nullptr, 0);
+
+    // static: ota_updater stores raw pointer; must outlive setup()
+    static String s_ota_base = String("http://") + REPORTER_API_HOST_NAME + ":" + REPORTER_API_PORT;
+    ota_updater_init(
+        s_ota_base.c_str(),
+        g_cfg.device_id.c_str(),
+        g_cfg.hmac_secret.c_str(),
+        21600000UL
+    );
+    xTaskCreate(ota_task, "ota", 8192, nullptr, 1, nullptr);
 }
 
 void loop() {

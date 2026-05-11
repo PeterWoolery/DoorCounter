@@ -7,3 +7,5 @@ firmware/.pio/
 *.log
 *secret*
 __pycache__/
+secrets/
+server/firmware/

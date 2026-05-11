@@ -10,6 +10,7 @@
 #include "reporter.h"
 #include "event_log.h"
 #include "net_guard.h"
+#include "version.h"
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 

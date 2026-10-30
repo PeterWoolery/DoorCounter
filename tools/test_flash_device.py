@@ -1,6 +1,6 @@
 import pytest
 
-from tools.flash_device import _reject_csv_metacharacters
+from tools.flash_device import _reject_csv_metacharacters, build_nvs_csv
 
 
 def test_clean_value_accepted():
@@ -15,3 +15,15 @@ def test_clean_value_accepted():
 def test_metacharacter_rejected(bad):
     with pytest.raises(SystemExit):
         _reject_csv_metacharacters("wifi-ssid", bad)
+
+
+@pytest.mark.parametrize("interval", [10, 60, 21600])
+def test_ota_interval_written_as_nvs_uint32(interval):
+    csv = build_nvs_csv("dc-test", "test-store", "00" * 32,
+                        ota_interval_s=interval)
+    assert f"ota_interval,data,u32,{interval}" in csv.splitlines()
+
+
+def test_ota_interval_defaults_to_six_hours():
+    csv = build_nvs_csv("dc-test", "test-store", "00" * 32)
+    assert "ota_interval,data,u32,21600" in csv.splitlines()

@@ -11,14 +11,22 @@
 #define RSSI_MID  -80
 
 static std::mutex s_mutex;
+// OTA callbacks and the reporter run on different tasks. Keep stack lifetime
+// separate from the observation lock (deinit can wait for an onResult callback).
+static std::mutex s_lifecycle_mutex;
+static uint32_t s_pause_depth = 0;
 
 struct DeviceObs {
-    int rssi_sum;
-    int count;
+    // Failed durable enqueue can retain an interval for days. A 32-bit RSSI
+    // sum can overflow during such an outage even though distinct hashes cap.
+    int64_t rssi_sum;
+    uint64_t count;
 };
 
 static std::map<String, DeviceObs> s_seen;
 static int s_max_concurrent = 0;
+static uint32_t s_drops = 0;
+static const size_t MAX_OBSERVATIONS = 256;
 
 static String sha256_prefix(const String& input) {
     const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
@@ -51,6 +59,7 @@ class ScanCallback : public NimBLEScanCallbacks {
         std::lock_guard<std::mutex> lock(s_mutex);
         auto it = s_seen.find(hash);
         if (it == s_seen.end()) {
+            if (hash.isEmpty() || s_seen.size() >= MAX_OBSERVATIONS) { ++s_drops; return; }
             s_seen[hash] = {rssi, 1};
         } else {
             it->second.rssi_sum += rssi;
@@ -65,6 +74,8 @@ static ScanCallback s_callback;
 static NimBLEScan*  s_scan = nullptr;
 
 void ble_scanner_start() {
+    std::lock_guard<std::mutex> lock(s_lifecycle_mutex);
+    if (s_scan) return;
     NimBLEDevice::init("");
     s_scan = NimBLEDevice::getScan();
     s_scan->setScanCallbacks(&s_callback, true); // true = allow duplicates
@@ -72,13 +83,22 @@ void ble_scanner_start() {
     s_scan->setInterval(100);
     s_scan->setWindow(99);
     s_scan->setMaxResults(0);       // don't store results — callback-only
-    s_scan->start(0, false, false); // duration=0 (forever), isContinue=false, restart=false
+    if (!s_pause_depth) s_scan->start(0, false, false); // duration=0 (forever)
 }
 
-void ble_scanner_pause()  { if (s_scan) s_scan->stop(); }
-void ble_scanner_resume() { if (s_scan) s_scan->start(0, false, false); }
+void ble_scanner_pause() {
+    std::lock_guard<std::mutex> lock(s_lifecycle_mutex);
+    ++s_pause_depth;
+    if (s_scan) s_scan->stop();
+}
+void ble_scanner_resume() {
+    std::lock_guard<std::mutex> lock(s_lifecycle_mutex);
+    if (s_pause_depth) --s_pause_depth;
+    if (s_scan && !s_pause_depth) s_scan->start(0, false, false);
+}
 
 void ble_scanner_deinit() {
+    std::lock_guard<std::mutex> lock(s_lifecycle_mutex);
     if (s_scan) s_scan->stop();
     s_scan = nullptr;
     NimBLEDevice::deinit(true); // frees NimBLE heap (~25KB)
@@ -89,14 +109,13 @@ void ble_scanner_reinit() {
 }
 
 BLEHourlyRecord ble_scanner_collect(uint32_t period_start, uint32_t period_end) {
-    // Swap accumulators under lock — minimise time with lock held
+    // Copy while stopped; retain active observations until durable enqueue.
     std::map<String, DeviceObs> local_seen;
     int local_max = 0;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
-        std::swap(local_seen, s_seen);
+        local_seen = s_seen;
         local_max = s_max_concurrent;
-        s_max_concurrent = 0;
     }
 
     // Process outside the lock — heap allocation safe here
@@ -115,4 +134,13 @@ BLEHourlyRecord ble_scanner_collect(uint32_t period_start, uint32_t period_end) 
         rec.device_hashes.push_back(kv.first);
     }
     return rec;
+}
+
+void ble_scanner_reset() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    s_seen.clear(); s_max_concurrent = 0;
+}
+uint32_t ble_scanner_drops() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_drops;
 }

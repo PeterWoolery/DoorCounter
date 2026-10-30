@@ -25,5 +25,8 @@ void ble_scanner_resume();
 void ble_scanner_deinit();
 void ble_scanner_reinit();
 
-// Collect current hour's record and reset accumulators. Thread-safe.
+// Snapshot without resetting. Pause/deinit scan before snapshot + durable enqueue
+// and call reset ONLY after enqueue succeeds; failed storage retains observations.
 BLEHourlyRecord ble_scanner_collect(uint32_t period_start, uint32_t period_end);
+void ble_scanner_reset();
+uint32_t ble_scanner_drops();

@@ -74,7 +74,7 @@ python tools/flash_device.py \
 
 1. Position above the doorway, camera lens pointing straight down (~7' / 2.1m up).
 2. Plug into the wall adapter — that's it. The LED turns red while joining WiFi, then off once it's counting.
-3. First heartbeat lands at the server within ~60 seconds; first hourly count batch arrives at the top of the next hour.
+3. With valid UTC and initialized storage, the first partial count interval closes about 60 seconds after time synchronization; later intervals are roughly hourly, not aligned to the top of the hour. Delivery depends on connectivity and successful server responses.
 
 ### What "working" looks like
 
@@ -86,7 +86,7 @@ python tools/flash_device.py \
 
 | Symptom | Try |
 |---------|-----|
-| Red LED stays on | Wrong WiFi password — re-run step 5, or use the `DoorCounter-Setup` captive portal. |
+| Red LED stays on | Check router availability. Connect to `DoorCounter-Setup` to enter new credentials. The portal opens automatically after failed connection attempts and pauses every 30 minutes for a 15-second retry of saved credentials. Holding BOOT for 5 seconds also reopens setup. |
 | LED blinks ~1 Hz forever (or device reboots in a loop) | NVS got wiped — re-run step 5 with the same credentials. |
 | No counts appearing on server | Run `python tools/serial_monitor.py --port /dev/ttyUSB0 --reset --timestamp --seconds 30` and watch for `[CV] entry/exit` lines as you walk under it. |
 
@@ -95,6 +95,15 @@ For deeper troubleshooting see [Troubleshooting](#troubleshooting) and [Operator
 ## Firmware
 
 Built with PlatformIO. Target: `timercam`.
+
+For Python tooling and server-stub tests, install the pinned test dependencies
+in a virtual environment, then run from the repository root:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-test.txt
+.venv/bin/python -m pytest tools server -q
+```
 
 ```bash
 cd firmware
@@ -108,14 +117,183 @@ pio run -t upload --upload-port /dev/ttyUSB0
 | CV pipeline | 5 fps, 96×96 grayscale, event-based walker detector (foreground-count state machine; centroid-trajectory direction heuristic) with post-fire refractory period |
 | Detection LED | Single blink on entry, double blink on exit (preserves upload/no-WiFi status LED) |
 | BLE scanner | Continuous passive scan; deinits during hourly upload to free heap |
-| Reporter | Hourly HMAC-signed POST; 60s boot report for fast connectivity check |
+| Reporter | Durable SPIFFS FIFO; hourly HMAC-signed POST, partial boot interval, 60s retry cadence |
 | Provisioning | Captive portal AP on first boot for WiFi setup |
-| OTA | Arduino OTA; operator push via `ota_push.py` |
+| WiFi recovery | Short retries after a dropout, then automatic setup AP between 30-minute saved-network retries; each retry pauses setup for 15 seconds. Counting continues offline. |
+| OTA | Signed pull updates, every 6 hours by default; legacy Arduino OTA push via `ota_push.py` |
 
 ### Reporting intervals
 
 - **First report**: 60 seconds after NTP sync (connectivity check)
 - **Subsequent reports**: every 3600 seconds
+
+Cadence uses monotonic elapsed time, checked every 10 seconds; network retries
+and task/flash delays can make reports late. Heartbeats have a nominal hourly
+cadence with an early boot heartbeat. They are live telemetry, not queued history.
+Firmware identity comes from `firmware/include/version.h`, including heartbeats.
+
+### Durable reporting and storage setup
+
+Both camera and BLE records are synced to SPIFFS **before** any send. Each
+request contains one immutable record using the existing endpoint/payload shape
+and `(device_id, period_start)` identity within its stream. A single network
+owner serializes flush/retirement; short state locks serialize enqueue,
+checkpoint, and ACK transactions without holding the camera behind network I/O.
+Reboot retries the same payload, including its original location and boundaries.
+Changing device/location identity while a journal exists fails closed rather
+than relabeling old data. WiFi-only reprovisioning preserves it.
+
+The existing 20 KiB NVS partition remains for configuration/event history.
+Variable BLE payloads do not fit there: 256 32-character hashes alone take about
+8.75 KiB of JSON. The existing 960 KiB SPIFFS partition holds two journal banks,
+each at most 320 KiB, with 128 KiB total live payload/metadata, at most 48 records,
+and at most 16 KiB per record. Capacity is whichever limit is reached first:
+roughly 24 hours with small hourly records, about 13–14 hours with maximum BLE
+hash lists (less with boot partial intervals). No pending records are evicted.
+Full storage rejects enqueue, retains active camera/BLE data, and pauses camera
+counting until its closure can commit; `skipped_samples` exposes that gap.
+BLE observations are bounded to 256 distinct hashes per active interval;
+additional observations of unseen devices increment `ble_observation_drops`.
+
+**SPIFFS must already be explicitly initialized during device provisioning.**
+Blank/erased devices need an operator-created empty SPIFFS filesystem image for
+the existing partition layout (PlatformIO `buildfs`/`uploadfs` with an empty
+data directory). Writing such an image destroys any existing journal; export or
+recover pending data first. Firmware never formats automatically, including on
+mount errors. A failed mount prints `[JOURNAL] ready=0`, disables counting, and
+reports `storage_ready=false`. A new mountable empty filesystem initializes the
+journal itself. Normal application-only OTA must preserve the SPIFFS partition.
+
+To prepare the empty filesystem **locally**, run from the repository root:
+
+```bash
+mkdir -p firmware/data
+python3 -c 'from pathlib import Path; p = Path("firmware/data"); assert not any(p.iterdir()), "Stop: firmware/data is not empty; do not delete existing contents"'
+```
+
+Only if the empty-directory check succeeds, build the filesystem image:
+
+```bash
+pio run --project-dir firmware -e timercam --target buildfs
+```
+
+This produces `firmware/.pio/build/timercam/spiffs.bin` for the checked-in
+`firmware/partitions_4mb_ota.csv` layout (SPIFFS offset `0x310000`, size
+`0xF0000`, 983040 bytes). These preparation commands do not connect to or write
+a device. Applying the image is a separate, explicitly authorized commissioning
+step for a confirmed blank device; never use filesystem upload to repair a
+journal mount failure or as part of routine application OTA.
+
+Frames contain version/magic, generation and CRC32. Compaction syncs a complete
+replacement snapshot into the other bank before switching. Recovery selects
+the newest verified generation; an incomplete trailing transaction recovers its
+verified prefix and compacts before another append. Complete checksum-invalid
+frames in either bank fail closed, including an invalid replacement snapshot:
+falling back to an older bank could resurrect acknowledged records or old counts.
+Unrecognizable data
+is never silently replaced with an empty queue. Ambiguous write/fsync failures
+also stop writes/counting until reboot recovery. CRC is corruption detection,
+not a guarantee against arbitrary media damage or SPIFFS mount failure; retain
+damaged flash for operator recovery. Recovery counters do not quantify lost
+bytes/counts after arbitrary corruption.
+
+### Count handoff, time gaps, and power-loss limits
+
+Camera checkpoints atomically retain active interval boundaries, entries and
+exits every 60 seconds. Closing an interval and replacing active counts is one
+journal transaction; RAM counts/boundary reset only after that sync succeeds.
+Reboot closes restored counts at the last saved sample time and starts fresh
+only at current valid UTC, leaving the reboot gap uncovered. Before valid UTC
+(2023-11-14 through 2099) or writable storage, captures are diagnostic only:
+no counts or invented UTC intervals. Backward clock steps and forward steps
+more than 30 seconds from monotonic elapsed time close at the last known sample,
+reset CV tracking, and wait for nonoverlapping UTC. Smaller positive corrections
+have up to 30 seconds of boundary uncertainty. Offline operation after a reboot
+cannot count until UTC is established again.
+
+Power loss can lose finalized camera counts since the last successful checkpoint:
+nominally up to 60 seconds plus a capture/checkpoint/scheduler/flash delay, with
+no hard bound during a stalled system. In-progress CV event/background/tracking
+state is not checkpointed (an event can run about 5 seconds at nominal 5 fps).
+There is no zero-loss arbitrary-power-cut guarantee. BLE snapshots no longer
+reset on failed storage; only durable enqueue clears them while scanning is
+stopped. **Active BLE observations are not checkpointed:** reboot can lose the
+whole active interval (nominally one hour, longer after failed enqueue).
+Unlabelled pre-sync BLE observations are cleared when its first UTC interval
+starts. BLE intervals can include scan pauses, clock changes and observation
+capacity gaps; they are not healthy-coverage evidence or unique visitor counts.
+BLE stack lifecycle calls are serialized across reporter/OTA tasks; nested scan
+pauses remain in effect across reporter teardown/reinitialization.
+
+Checkpoint journal traffic is 40 bytes/minute: 1,440 writes and 56.25 KiB/day.
+Hourly close/enqueue/ACK traffic adds about 230 KiB/day at maximum BLE payloads;
+bounded-bank compaction can raise logical journal writes to roughly 0.5 MiB/day
+at high occupancy. Physical wear includes SPIFFS metadata, erase/GC amplification
+and other NVS/event-log writes; these are not flash lifetime estimates. Measure
+power-cut recovery, GC stalls and wear on hardware before rollout.
+
+### Compatible delivery acknowledgement
+
+Retirement requires HTTP 200 and a complete single JSON object of 1–2048 decoded
+bytes, `status="ok"`, and, for batches, integer `accepted` equal to 0 or 1. Zero
+is accepted for successful duplicate retries. Heartbeats require `status="ok"`
+but no `accepted`. Fixed `Content-Length`, chunked transfer (including extensions
+and trailers), and connection-close-delimited bodies are supported. A close-
+delimited body must reach EOF; a chunked body must include the zero chunk and
+complete trailer terminator. Receiving a complete-looking JSON prefix alone is
+insufficient. Body reads have a 10-second total deadline, a 16384-byte wire limit,
+and a 128-byte limit per chunk-size/trailer line. Oversized, malformed, truncated,
+timed-out, ambiguously framed (both length and chunked), non-200 or negative/error
+responses retain the FIFO head; failures block later records
+until retry succeeds. No new exact-key/hash ACK protocol is required. Existing
+production conflict-do-nothing uniqueness does **not** prove that an accepted-zero
+retry equals the stored payload: a previously conflicting producer, arbitrary
+corruption, or server inconsistency remains ambiguous. Delivery is durable
+at-least-once attempt with compatible success retirement, not an end-to-end
+exactly-once/equality guarantee. Confirm both production response shapes and
+additive heartbeat acceptance before deploying; live handlers are external.
+The body reader uses Arduino HTTPClient's raw stream API rather than its
+`writeToStream()` decoder: the pinned Arduino 2.0.14 implementation does not
+validate the final chunk trailer terminator and can wait indefinitely for body
+data while connected. Native framing tests cover truncated prefixes, malformed
+chunk sizes, bounds and timeout/error signals; real socket behavior still needs
+hardware/integration verification. Production response contents remain unconfirmed.
+
+### Additive heartbeat telemetry
+
+Existing heartbeat fields remain; `free_storage_pct` is actual free SPIFFS
+capacity (integer percent), or JSON null when unavailable. It is not queue
+capacity or NVS free space. All new counters below are **since this boot**, not
+durably cumulative. `uptime_seconds` and sample uptime labels continue across
+the 32-bit `millis()` rollover; scheduling still uses wrap-safe elapsed
+milliseconds. New fields are optional for server compatibility:
+
+| Exact fields | Meaning |
+|---|---|
+| `capture_successes`, `capture_failures` | Successful/failed `camera_capture_96` returns; not image quality |
+| `samples_processed`, `skipped_samples` | Frames processed by CV; iterations omitted due to capture/time/storage/handoff gaps |
+| `last_sample_uptime_seconds`, `last_sample_utc` | Last CV-processed sample, or null before any sample |
+| `last_checkpoint_utc` | Last durable active sample/boundary, or null without an active interval |
+| `counting_enabled`, `sensing_healthy` | Counting gate; gate open and CV sample within last 5 seconds |
+| `pending_camera_records`, `pending_ble_records` | Durable queue counts; existing `pending_records` is their sum |
+| `oldest_pending_age_seconds` | Age from oldest queued period start; null if empty or UTC unavailable/backward |
+| `storage_ready`, `storage_failures`, `journal_recoveries` | Writable journal gate, failed storage operations, recovered incomplete tails |
+| `queue_capacity_failures`, `queue_live_bytes`, `queue_capacity_bytes` | Rejected capacity attempts, live bytes, 131072-byte live limit |
+| `dropped_records`, `ble_observation_drops` | Queue evictions (always zero); discarded unseen-device observations at cap/hash failure |
+| `checkpoint_failures`, `time_discontinuities` | Periodic checkpoint failures; detected UTC discontinuities |
+| `report_interval_seconds`, `heartbeat_interval_seconds` | Nominal 3600 seconds; first boot interval is partial |
+| `checkpoint_interval_seconds`, `flush_interval_seconds` | Nominal 60 seconds each |
+
+When storage is not ready, pending counts, live queue bytes, oldest-pending age
+and last-checkpoint time are null: an unreadable or ambiguously written journal
+does not establish an empty queue. Counting and sensing-health flags are false.
+
+Heartbeat receipt proves a successful telemetry exchange, not uninterrupted
+sensing, image quality, correct orientation/direction, count accuracy, complete
+interval coverage or delivery of all queued data. Even `sensing_healthy=true`
+only proves recent processing. No brightness/frozen-image/obstruction heuristic
+is claimed to detect a faulty camera. Verify mounting, realistic traffic and
+image faults with hardware/manual reference sessions.
 
 ### Counting model — event-based walker detector
 
@@ -168,8 +346,9 @@ drops below 150). No heuristic over the recorded centroid statistics
 separates them with better than ~50% accuracy on alternating walks.
 
 **What we ship, and what the server should trust:**
-- **Gross traffic (`entries + exits`) is accurate.** This is the number
-  downstream analytics should use as "people through the door this hour."
+- **Gross traffic (`entries + exits`) is a separate, unvalidated metric.**
+  Eight bench walks do not establish field accuracy or unique visitors;
+  validate totals against synchronized manual crossings at each installation.
 - **Directional split is reported but unreliable.** Treat individual
   `entries` and `exits` values as a best-effort labelling. Do not infer
   net flow or dwell from them.
@@ -249,6 +428,15 @@ know this secret — do not rotate without updating the server side.
 
 ### 3. OTA updates
 
+Signed pull OTA is enabled in firmware 1.0.1. Provisioning accepts
+`--ota-interval-seconds` (default `21600`, minimum `10`), stored as the
+`ota_interval` NVS uint32 value. See
+[OTA deployment status](docs/ota-deployment-status.md) for the signing and
+deployment workflow. The local `server/ota_endpoint.py` is a test stub;
+the deployed handler is maintained separately.
+
+Legacy local-network push:
+
 ```bash
 python tools/ota_push.py \
   --host dc-0042.local \
@@ -291,7 +479,7 @@ DoorCounter/
 │       ├── provisioning.* — captive portal
 │       ├── camera.*       — frame capture + CV pipeline
 │       ├── ble_scanner.*  — BLE passive scan
-│       └── reporter.*     — hourly batch POST + local buffer
+│       └── reporter.*     — durable journal integration + hourly batch POST
 ├── tools/
 │   ├── flash_device.py    — NVS provisioning script
 │   ├── ota_push.py        — OTA push script
@@ -378,7 +566,7 @@ python tools/serial_monitor.py --port /dev/ttyUSB0 --reset --timestamp --seconds
 After deploying a device, run through this checklist against the server's
 heartbeat records at the 24-hour mark:
 
-- **Heartbeat count ≥ 22** — ≥ 92% uptime across 24 h at the hourly cadence.
+- **Heartbeat count ≥ 22** — at least 22 received telemetry exchanges; this is not a measurement of uptime or healthy sensing coverage. Inspect sample health, gaps, resets and queued records separately.
 - **No sustained `t=6` (EVT_HEARTBEAT_MISS) entries in `recent_events`** — transient singletons are expected; repeated misses indicate a sticky network problem worth investigating.
 - **`heap_min_free` stable day over day** — a downward drift indicates a leak. Alert threshold: min-free drops by more than 20% vs baseline.
 - **`last_disconnect_code` matches known AP behavior** — reason 8 (assoc lost) and reason 15 (4-way handshake timeout) are common on busy APs; recurring reason 200+ indicates a firmware bug.

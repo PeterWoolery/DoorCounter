@@ -49,7 +49,8 @@ def _reject_csv_metacharacters(name, value):
 
 
 def build_nvs_csv(device_id, location_id, hmac_secret,
-                  wifi_ssid=None, wifi_pass=None, line_offset=50):
+                  wifi_ssid=None, wifi_pass=None, line_offset=50,
+                  ota_interval_s=21600):
     rows = [
         "key,type,encoding,value",
         f"{NVS_NAMESPACE},namespace,,",
@@ -57,6 +58,7 @@ def build_nvs_csv(device_id, location_id, hmac_secret,
         f"location_id,data,string,{location_id}",
         f"hmac_secret,data,string,{hmac_secret}",
         f"line_offset,data,u32,{line_offset}",
+        f"ota_interval,data,u32,{ota_interval_s}",
     ]
     if wifi_ssid is not None:
         rows.append(f"wifi_ssid,data,string,{wifi_ssid}")
@@ -82,6 +84,9 @@ def main():
                         help="WiFi password (optional)")
     parser.add_argument("--line-offset",   type=int, default=50,
                         help="Virtual line position %% of frame height (default 50)")
+    parser.add_argument("--ota-interval-seconds", type=int, default=21600,
+                        help="OTA poll interval in seconds (default 21600 = 6h). "
+                             "Set low (e.g. 60) for testing.")
     args = parser.parse_args()
 
     hmac_secret = args.hmac_secret or secrets.token_hex(32)
@@ -97,6 +102,10 @@ def main():
         print("Error: --line-offset must be 0-100", file=sys.stderr)
         sys.exit(1)
 
+    if args.ota_interval_seconds < 10:
+        print("Error: --ota-interval-seconds must be >= 10", file=sys.stderr)
+        sys.exit(1)
+
     _reject_csv_metacharacters("device-id",   args.device_id)
     _reject_csv_metacharacters("location-id", args.location_id)
     if args.wifi_ssid is not None:
@@ -110,7 +119,8 @@ def main():
 
         csv_content = build_nvs_csv(
             args.device_id, args.location_id, hmac_secret,
-            args.wifi_ssid, args.wifi_password, args.line_offset
+            args.wifi_ssid, args.wifi_password, args.line_offset,
+            args.ota_interval_seconds,
         )
         with open(csv_path, "w") as f:
             f.write(csv_content)

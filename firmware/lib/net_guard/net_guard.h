@@ -2,19 +2,25 @@
 #pragma once
 #include <stdint.h>
 
-// Exponential backoff: 1s, 2s, 4s, 8s, 16s, 32s, 60s, 60s, ...
-// attempt 0 -> 1000ms, clamped at 60000ms.
+// Short-dropout backoff: 1s, 2s, 4s, 8s, 16s, 32s, then every 30 minutes.
+// A successful connection resets the attempt counter.
 uint32_t net_guard_next_backoff_ms(uint32_t attempt);
+
+// Setup is available between long retries, after a 15s association window.
+bool net_guard_portal_allowed(uint32_t now, uint32_t next_retry,
+                              uint32_t attempt_started, uint32_t attempts);
 
 #ifdef ARDUINO
 struct DeviceConfig;  // forward-decl; only net_guard_start needs the full type
 
 // Registers WiFi.onEvent() handler and starts auto-reconnect loop.
-// Must be called once after WiFi.begin() succeeds.
+// Call once after the initial WiFi.begin() attempt, even if it failed.
+// An offline start schedules the next attempt in 30 minutes.
 void net_guard_start(const DeviceConfig& cfg);
 
 // True iff WiFi is currently associated with IP.
 bool net_guard_is_up();
+bool net_guard_setup_available();
 
 // Last disconnect reason code from WIFI_EVENT_STA_DISCONNECTED (0 = none).
 uint8_t net_guard_last_disconnect_reason();

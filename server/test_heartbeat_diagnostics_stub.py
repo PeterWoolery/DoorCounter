@@ -7,6 +7,9 @@
 
 import json
 import sqlite3
+from pathlib import Path
+
+import pytest
 
 
 def _make_db() -> sqlite3.Connection:
@@ -16,14 +19,13 @@ def _make_db() -> sqlite3.Connection:
     db.execute("""
         CREATE TABLE heartbeats (
             device_id            TEXT PRIMARY KEY,
-            uptime               INTEGER,
-            reset_reason         INTEGER,
-            heap_free            INTEGER,
-            heap_min_free        INTEGER,
-            last_disconnect_code INTEGER,
-            recent_events        TEXT
+            uptime               INTEGER
         )
     """)
+    # Exercise the actual additive migrations, including upgrade of a legacy row.
+    db.execute("INSERT INTO heartbeats (device_id, uptime) VALUES ('legacy', 42)")
+    for name in ["005_heartbeat_diagnostics.sql", "006_heartbeat_telemetry.sql"]:
+        db.executescript((Path(__file__).parent / "migrations" / name).read_text())
     db.commit()
     return db
 
@@ -154,3 +156,112 @@ def test_event_tag_decoder_labels():
     assert EVENT_TAG_DECODER[8] == "EVT_REBOOT"
     assert REBOOT_REASON_DECODER[1] == "HEARTBEAT_MISS"
     assert REBOOT_REASON_DECODER[4] == "WIFI_REPROV"
+
+
+def _telemetry_payload():
+    """Exact additive keys emitted by reporter_heartbeat, with known zeros/nulls."""
+    return dict(
+        device_id="dc-test-01", uptime_seconds=0, firmware_version="1.0.1",
+        wifi_rssi=-62, free_storage_pct=None, pending_records=0,
+        capture_successes=0, capture_failures=2, samples_processed=0,
+        skipped_samples=2, last_sample_uptime_seconds=None, last_sample_utc=None,
+        last_checkpoint_utc=None, counting_enabled=False, sensing_healthy=False,
+        pending_camera_records=0, pending_ble_records=0,
+        oldest_pending_age_seconds=None, storage_ready=False, storage_failures=1,
+        journal_recoveries=0, queue_capacity_failures=0, queue_live_bytes=0,
+        queue_capacity_bytes=131072, dropped_records=0, ble_observation_drops=3,
+        checkpoint_failures=0, time_discontinuities=0, report_interval_seconds=3600,
+        heartbeat_interval_seconds=3600, checkpoint_interval_seconds=60,
+        flush_interval_seconds=60,
+    )
+
+
+@pytest.mark.parametrize("observed", [False, True])
+def test_reporter_telemetry_parses_and_persists_every_field(observed):
+    from server.heartbeat_diagnostics_stub import (
+        HeartbeatDiagnosticsFields, HeartbeatRequestWithDiagnostics,
+        store_heartbeat_diagnostics,
+    )
+
+    db = _make_db()
+    db.execute("INSERT INTO heartbeats (device_id, uptime) VALUES ('dc-test-01', 0)")
+    db.commit()
+    payload = _telemetry_payload()
+    if observed:
+        payload.update(last_sample_uptime_seconds=12, last_sample_utc=1712000012,
+                       last_checkpoint_utc=1712000000, oldest_pending_age_seconds=60,
+                       free_storage_pct=70, counting_enabled=True,
+                       sensing_healthy=True, storage_ready=True, pending_records=3,
+                       pending_camera_records=1, pending_ble_records=2)
+    hb = HeartbeatRequestWithDiagnostics(**payload)
+    assert hb.uptime == 0  # firmware uptime_seconds and legacy uptime both parse
+    store_heartbeat_diagnostics(db, "dc-test-01", hb)
+    fields = list(HeartbeatDiagnosticsFields.model_fields)
+    row = db.execute("SELECT " + ", ".join(fields)
+                     + " FROM heartbeats WHERE device_id='dc-test-01'").fetchone()
+    assert dict(zip(fields, row)) == {name: payload.get(name) for name in fields}
+    legacy = db.execute("SELECT " + ", ".join(fields)
+                        + " FROM heartbeats WHERE device_id='legacy'").fetchone()
+    assert legacy == (None,) * len(fields)
+    assert db.execute("SELECT uptime FROM heartbeats WHERE device_id='legacy'").fetchone() == (42,)
+
+
+def test_omitted_and_explicit_unknown_clear_stale_health_and_zero_is_known():
+    from server.heartbeat_diagnostics_stub import (
+        HeartbeatRequestWithDiagnostics, store_heartbeat_diagnostics,
+    )
+
+    db = _make_db()
+    db.execute("INSERT INTO heartbeats (device_id, uptime) VALUES ('dc-test-01', 1)")
+    db.commit()
+    def store(**values):
+        hb = HeartbeatRequestWithDiagnostics(**dict(_v10_payload(), **values))
+        store_heartbeat_diagnostics(db, "dc-test-01", hb)
+
+    def row():
+        return db.execute("""SELECT last_sample_utc, free_storage_pct,
+                             oldest_pending_age_seconds, sensing_healthy, recent_events
+                             FROM heartbeats WHERE device_id='dc-test-01'""").fetchone()
+
+    store(last_sample_utc=1712000000, free_storage_pct=70,
+          oldest_pending_age_seconds=3600, sensing_healthy=True, recent_events=[])
+    store()  # legacy/partial snapshots cannot carry old health into a new receipt
+    assert row() == (None, None, None, None, None)
+    store(last_sample_utc=None, free_storage_pct=None,
+          oldest_pending_age_seconds=None, sensing_healthy=None, recent_events=None)
+    assert row() == (None, None, None, None, None)
+    store(last_sample_utc=0, free_storage_pct=0,
+          oldest_pending_age_seconds=0, sensing_healthy=False, recent_events=[])
+    assert row() == (0, 0, 0, 0, "[]")
+
+
+@pytest.mark.parametrize("values", [
+    {"pending_records": -1}, {"capture_failures": -1},
+    {"free_storage_pct": 101}, {"queue_live_bytes": -1},
+])
+def test_invalid_telemetry_rejected(values):
+    from pydantic import ValidationError
+    from server.heartbeat_diagnostics_stub import HeartbeatRequestWithDiagnostics
+
+    with pytest.raises(ValidationError):
+        HeartbeatRequestWithDiagnostics(**dict(_v10_payload(), **values))
+
+
+def test_unknown_extra_fields_do_not_become_columns_or_override_authenticated_device():
+    from server.heartbeat_diagnostics_stub import (
+        HeartbeatRequestWithDiagnostics, store_heartbeat_diagnostics,
+    )
+
+    db = _make_db()
+    db.executemany("INSERT INTO heartbeats (device_id, uptime) VALUES (?, 1)",
+                   [("dc-authenticated",), ("dc-untrusted",)])
+    db.commit()
+    hb = HeartbeatRequestWithDiagnostics(
+        device_id="dc-untrusted", uptime_seconds=1, capture_successes=4,
+        future_diagnostic={"unknown": True}, **{"x = NULL; DROP TABLE heartbeats; --": 9},
+    )
+    store_heartbeat_diagnostics(db, "dc-authenticated", hb)
+    assert db.execute("SELECT device_id, capture_successes FROM heartbeats "
+                      "ORDER BY device_id").fetchall() == [
+        ("dc-authenticated", 4), ("dc-untrusted", None), ("legacy", None),
+    ]

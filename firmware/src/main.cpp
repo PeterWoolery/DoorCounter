@@ -39,6 +39,24 @@
 static DeviceConfig     g_cfg;
 static CVState          g_cv;
 static SemaphoreHandle_t s_cv_mutex = nullptr;
+static durable::Active s_active;
+static SensingDiagnostics s_sensing;
+static bool s_recovered = false, s_close_requested = false;
+
+// Called with the CV lock. The journal transaction includes BOTH the immutable
+// interval and the next active state; resetting RAM afterwards is crash-safe.
+static bool close_camera_locked(const durable::Active& next) {
+    bool ok;
+    if (s_active.end > s_active.start) {
+        CameraHourlyRecord rec{s_active.start,s_active.end,g_cv.entries,g_cv.exits};
+        ok=reporter_close_camera(g_cfg,rec,next);
+    } else {
+        if(g_cv.entries || g_cv.exits)return false;
+        ok=reporter_checkpoint(next);
+    }
+    if(ok) {cv_reset_counts(g_cv);s_active=next;}
+    return ok;
+}
 
 static void led_set(bool on) { digitalWrite(LED_PIN, on ? HIGH : LOW); }
 
@@ -74,11 +92,51 @@ static void check_factory_reset() {
 static void task_camera(void*) {
     static uint8_t frame[CV_PIXELS];  // static: avoids 9KB on task stack
     int last_logged_track_id = 0;     // diagnostic: log each new track once
+    uint32_t previous_utc=0,previous_ms=millis(),checkpoint_ms=millis(),retry_ms=millis()-1000;
+    durable::Uptime uptime(millis());
+    bool clock_ok=false;
     esp_task_wdt_add(nullptr);
     while (true) {
-        if (camera_capture_96(frame)) {
-            if (xSemaphoreTake(s_cv_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                CVResult r = cv_process(g_cv, frame, g_cfg.line_offset);
+        bool captured=camera_capture_96(frame);
+        {
+            if (xSemaphoreTake(s_cv_mutex, portMAX_DELAY) == pdTRUE) {
+                if(captured)++s_sensing.capture_successes;else ++s_sensing.capture_failures;
+                uint32_t ms=millis(),now=time(nullptr);
+                uint32_t uptime_s=uptime.seconds(ms);
+                bool valid=durable::validUtc(now);
+                bool jump=previous_utc && (!valid || !durable::continuous(previous_utc,now,(ms-previous_ms)/1000));
+                if(jump) {++s_sensing.time_discontinuities;clock_ok=false;s_recovered=true;}
+                previous_utc=valid?now:0;previous_ms=ms;
+                bool ready=reporter_storage_ready();
+                if(ready && (uint32_t)(ms-retry_ms)>=1000) {
+                    retry_ms=ms;
+                    if(s_recovered) {
+                        // Close only to the last known sample/checkpoint, never
+                        // across downtime or a wall-clock discontinuity.
+                        durable::Active waiting{s_active.end+1,0,0,0};
+                        if(close_camera_locked(waiting)) {cv_init(g_cv);s_recovered=false;s_close_requested=false;}
+                    }
+                    if(!s_recovered && valid && !s_active.end && now>=s_active.start) {
+                        durable::Active next{now,now,0,0};
+                        if(reporter_checkpoint(next)) {s_active=next;clock_ok=true;checkpoint_ms=ms;}
+                    }
+                    if(s_close_requested && !s_recovered && valid && now>s_active.start) {
+                        durable::Active next{now,now,0,0};
+                        if(close_camera_locked(next)) {s_close_requested=false;clock_ok=true;checkpoint_ms=ms;}
+                    }
+                }
+                s_sensing.counting_enabled=ready && clock_ok && valid && !s_recovered && !s_close_requested;
+                CVResult r{};
+                if(captured && s_sensing.counting_enabled) {
+                    r=cv_process(g_cv,frame,g_cfg.line_offset);
+                    s_active.end=now;s_active.entries=g_cv.entries;s_active.exits=g_cv.exits;
+                    ++s_sensing.samples_processed;s_sensing.last_sample_uptime_s=uptime_s;s_sensing.last_sample_utc=now;
+                } else ++s_sensing.skipped_samples;
+                if(s_sensing.counting_enabled && (uint32_t)(ms-checkpoint_ms)>=60000) {
+                    checkpoint_ms=ms;
+                    if(!reporter_checkpoint(s_active)) {++s_sensing.checkpoint_failures;s_sensing.counting_enabled=false;}
+                }
+                reporter_sensing(s_sensing);
                 (void)last_logged_track_id;
                 if (r.entries_delta) Serial.printf("[CV] entry +%d (total %d) first=%.1f min=%.1f max=%.1f last=%.1f dur=%d\n",
                     r.entries_delta, g_cv.entries,
@@ -114,7 +172,10 @@ static void ota_task(void*) {
 
 // Hourly reporter task — runs on core 0
 static void task_reporter(void*) {
-    uint32_t last_report_ts = 0; // 0 = not initialized yet
+    uint32_t report_ms=millis(),heartbeat_ms=millis(),flush_ms=millis();
+    durable::Uptime uptime(millis());
+    uint32_t ble_start=0;
+    bool first_report=true,first_heartbeat=true;
     esp_task_wdt_add(nullptr);
 
     while (true) {
@@ -122,20 +183,22 @@ static void task_reporter(void*) {
         esp_task_wdt_reset();
 
         uint32_t now = (uint32_t)(time(nullptr));
-        if (now < 1700000000UL) continue; // NTP not synced
-
-        // First valid timestamp — schedule boot report 60s from now
-        if (last_report_ts == 0) {
-            event_log_write(EVT_NTP_SYNC, (uint16_t)(millis() / 1000), 0);
-            last_report_ts = now - (REPORT_INTERVAL_S - BOOT_REPORT_DELAY_S);
+        uint32_t ms=millis();
+        uptime.seconds(ms);
+        if(durable::validUtc(now) && !ble_start) {
+            ble_scanner_pause();ble_scanner_reset();ble_start=now;ble_scanner_resume();
+            report_ms=ms;
+            event_log_write(EVT_NTP_SYNC,(uint16_t)(ms/1000),0);
+        }
+        bool due=ble_start && (uint32_t)(ms-report_ms)>=(first_report?BOOT_REPORT_DELAY_S:REPORT_INTERVAL_S)*1000UL;
+        if(!due) {
+            if(WiFi.isConnected() && (uint32_t)(ms-flush_ms)>=60000) {flush_ms=ms;reporter_flush(g_cfg);}
+            if(durable::validUtc(now) && (uint32_t)(ms-heartbeat_ms)>=(first_heartbeat?60:REPORT_INTERVAL_S)*1000UL) {
+                heartbeat_ms=ms;first_heartbeat=false;reporter_heartbeat(g_cfg,uptime.seconds(millis()),WiFi.RSSI());
+            }
             continue;
         }
-
-        if ((now - last_report_ts) < REPORT_INTERVAL_S) continue;
-
-        uint32_t period_start = last_report_ts;
-        uint32_t period_end   = now;
-        last_report_ts = now;
+        report_ms=ms;first_report=false;
 
         // Deinit BLE to free ~25KB heap for SSL handshakes
 #if BLE_SCANNING_ENABLED
@@ -143,10 +206,8 @@ static void task_reporter(void*) {
 #endif
         led_set(true); // on = uploading
 
-        CameraHourlyRecord cam_rec;
         if (xSemaphoreTake(s_cv_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
-            cam_rec = {period_start, period_end, g_cv.entries, g_cv.exits};
-            cv_reset_counts(g_cv);
+            s_close_requested=true;
             xSemaphoreGive(s_cv_mutex);
         } else {
             // Failed to acquire — skip this cycle, will report next hour
@@ -158,14 +219,17 @@ static void task_reporter(void*) {
         }
 
 #if !BLE_SCANNING_ENABLED
-        BLEHourlyRecord ble_rec = {period_start, period_end, 0, 0};
+        BLEHourlyRecord ble_rec = {ble_start, now, 0, 0};
 #else
-        BLEHourlyRecord ble_rec = ble_scanner_collect(period_start, period_end);
+        BLEHourlyRecord ble_rec = ble_scanner_collect(ble_start, now);
 #endif
 
-        reporter_submit_camera(g_cfg, cam_rec);
-        reporter_submit_ble(g_cfg, ble_rec);
-        bool hb_ok = reporter_heartbeat(g_cfg, millis() / 1000, WiFi.RSSI());
+        if(durable::validUtc(now) && now>ble_start && reporter_submit_ble(g_cfg,ble_rec)) {
+            ble_scanner_reset();ble_start=now;
+        }
+        reporter_flush(g_cfg);
+        bool hb_ok = reporter_heartbeat(g_cfg, uptime.seconds(millis()), WiFi.RSSI());
+        heartbeat_ms=millis();first_heartbeat=false;flush_ms=heartbeat_ms;
 
 #if BLE_SCANNING_ENABLED
         ble_scanner_reinit();
@@ -173,7 +237,9 @@ static void task_reporter(void*) {
         led_set(false);
 
         static uint8_t consecutive_misses = 0;
-        if (hb_ok) {
+        // A WiFi outage is handled by net_guard. Rebooting here would lose
+        // in-memory counts/queues without helping the unavailable network.
+        if (hb_ok || !WiFi.isConnected()) {
             consecutive_misses = 0;
         } else {
             consecutive_misses++;
@@ -238,6 +304,8 @@ void setup() {
         ESP.restart();
     }
 
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(false); // net_guard owns retry timing
     WiFi.begin(g_cfg.wifi_ssid.c_str(), g_cfg.wifi_pass.c_str());
     uint32_t wifi_start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - wifi_start < 15000) {
@@ -246,19 +314,19 @@ void setup() {
     }
 
     if (WiFi.status() != WL_CONNECTED) {
-        // Saved creds failed — re-provision
-        provisioning_run();
-        event_log_write(EVT_REBOOT, REBOOT_WIFI_REPROV, 0);
-        ESP.restart();
+        // A router outage must not strand a configured device in setup mode.
+        // Continue counting offline; offer setup between saved-network retries.
+        Serial.println("[WiFi] boot connection failed; retrying in 30 minutes");
+        event_log_write(EVT_WIFI_DOWN, 0xFF, 0);
     }
 
     // Boot connect happens before net_guard registers its WiFi event handler,
     // so the GOT_IP-driven DNS override there won't fire for this association.
     // Pin DNS now; net_guard re-applies it on every subsequent reconnect.
-    net_guard_pin_dns();
+    if (WiFi.isConnected()) net_guard_pin_dns();
 
     net_guard_start(g_cfg);
-    led_set(false); // off = connected
+    led_set(!net_guard_is_up()); // on while offline
 
     // NTP sync (UTC)
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
@@ -273,7 +341,10 @@ void setup() {
         ESP.restart();
     }
 
-    reporter_init();
+    reporter_init(g_cfg);
+    s_active=reporter_active();
+    g_cv.entries=s_active.entries;g_cv.exits=s_active.exits;
+    s_recovered=s_active.end!=0;
 
 #if BLE_SCANNING_ENABLED
     ble_scanner_start();
@@ -325,13 +396,15 @@ void loop() {
     esp_task_wdt_reset();
     ArduinoOTA.handle();
     check_factory_reset();
-    net_guard_tick();
+    if (!provisioning_tick(g_cfg, net_guard_setup_available())) {
+        net_guard_tick();
+    }
 
     static bool s_was_up = true;
     bool up = net_guard_is_up();
     if (up != s_was_up) {
         led_set(!up); // LED on when NOT up
-        if (up) reporter_flush(g_cfg);
+        // Reporter owns network flushes on a monotonic 60s retry cadence.
         s_was_up = up;
     }
     delay(200);

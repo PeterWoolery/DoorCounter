@@ -9,6 +9,7 @@ struct DeviceConfig {
     String wifi_ssid;
     String wifi_pass;
     uint8_t line_offset;   // 0-100, percent of frame height for virtual line
+    uint32_t ota_interval_s; // OTA poll interval in seconds (default 21600 = 6h)
 };
 
 // Load all config from NVS. Returns false if device_id/location_id/hmac_secret missing.

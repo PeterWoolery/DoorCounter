@@ -14,6 +14,7 @@ bool config_load(DeviceConfig& cfg) {
     cfg.wifi_ssid   = prefs.getString("wifi_ssid", "");
     cfg.wifi_pass   = prefs.getString("wifi_pass", "");
     cfg.line_offset = (uint8_t)prefs.getUInt("line_offset", 50);
+    cfg.invert_dir  = prefs.getUInt("invert_dir", 0) != 0;
     cfg.ota_interval_s = prefs.getUInt("ota_interval", 21600);  // 6 h default
 
     prefs.end();

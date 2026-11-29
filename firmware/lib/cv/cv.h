@@ -63,6 +63,15 @@ static const float CV_EVENT_MIN_TRAJ = 5.0f;
 // consecutive isolated walks in the test log.
 static const uint32_t CV_EVENT_REFRACTORY_FRAMES = 10;
 
+// A "flood" frame has more than half its pixels in the foreground. A single
+// close walker peaks near that level for a frame or two (logged peaks reach
+// ~4000 of the 4608 limit), so one flood frame must not discard the event.
+// Flood frames are held: no background update, no event start, no event
+// stats. Only this many consecutive flood frames (1 s at 5 fps) are treated
+// as a real scene change (lights, exposure), which snaps the background and
+// drops any event in progress.
+static const int CV_FLOOD_FRAMES = 5;
+
 // Diagnostic only: tracks are kept for spawn logging. Counting does NOT
 // depend on tracks.
 struct CVTrack {
@@ -95,6 +104,9 @@ struct CVState {
     int      event_max_y_seen;
     int      event_quiet_count;
     uint32_t last_fire_frame;    // 0 = never; frame of last counted fire
+
+    // Consecutive whole-frame flood frames (fg_count > CV_PIXELS / 2).
+    int      flood_frames;
 };
 
 struct CVResult {
@@ -114,5 +126,6 @@ struct CVResult {
 };
 
 void cv_init(CVState& state);
-CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t line_pct);
+CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t line_pct,
+                    bool invert_direction = false);
 void cv_reset_counts(CVState& state);

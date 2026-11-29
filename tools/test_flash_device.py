@@ -27,3 +27,11 @@ def test_ota_interval_written_as_nvs_uint32(interval):
 def test_ota_interval_defaults_to_six_hours():
     csv = build_nvs_csv("dc-test", "test-store", "00" * 32)
     assert "ota_interval,data,u32,21600" in csv.splitlines()
+
+
+def test_invert_direction_written_as_nvs_uint32():
+    default_csv = build_nvs_csv("dc-test", "test-store", "00" * 32)
+    assert "invert_dir,data,u32,0" in default_csv.splitlines()
+    inverted_csv = build_nvs_csv("dc-test", "test-store", "00" * 32,
+                                 invert_direction=True)
+    assert "invert_dir,data,u32,1" in inverted_csv.splitlines()

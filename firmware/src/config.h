@@ -9,6 +9,7 @@ struct DeviceConfig {
     String wifi_ssid;
     String wifi_pass;
     uint8_t line_offset;   // 0-100, percent of frame height for virtual line
+    bool invert_dir;       // swap entry/exit for a reversed mount
     uint32_t ota_interval_s; // OTA poll interval in seconds (default 21600 = 6h)
 };
 

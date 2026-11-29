@@ -277,6 +277,94 @@ void test_noise_below_enter_thresh_does_not_start_event() {
     TEST_ASSERT_EQUAL_INT(0, state.exits);
 }
 
+void test_walker_with_brief_flood_still_counts_entry() {
+    // Two whole-frame flood frames mid-walk are held (below CV_FLOOD_FRAMES):
+    // they must not reset the active event or bake the subject into bg.
+    CVState state; cv_init(state);
+    prime_bg(state);
+
+    int rows[][2] = {{60,95},{30,95},{0,95},{0,60},{0,25},{0,10}};
+    for (int i = 0; i < 6; i++) {
+        uint8_t f[CV_PIXELS]; draw_walker(f, rows[i][0], rows[i][1], 48, 5);
+        cv_process(state, f, 50);
+        if (i == 1) {
+            for (int k = 0; k < 2; k++) {
+                uint8_t fl[CV_PIXELS]; fill_frame(fl, 200);
+                cv_process(state, fl, 50);
+            }
+        }
+    }
+    quiesce(state);
+
+    TEST_ASSERT_EQUAL_INT(1, state.entries);
+    TEST_ASSERT_EQUAL_INT(0, state.exits);
+}
+
+void test_brief_flood_without_walker_does_not_count() {
+    // A short whole-frame flash (below CV_FLOOD_FRAMES) must not count.
+    CVState state; cv_init(state);
+    prime_bg(state);
+
+    for (int k = 0; k < 3; k++) {
+        uint8_t fl[CV_PIXELS]; fill_frame(fl, 200);
+        cv_process(state, fl, 50);
+    }
+    quiesce(state);
+
+    TEST_ASSERT_EQUAL_INT(0, state.entries);
+    TEST_ASSERT_EQUAL_INT(0, state.exits);
+}
+
+void test_sustained_flood_adapts_background() {
+    // CV_FLOOD_FRAMES consecutive flood frames snap bg to the new scene.
+    CVState state; cv_init(state);
+    prime_bg(state);
+
+    for (int k = 0; k < CV_FLOOD_FRAMES + 1; k++) {
+        uint8_t fl[CV_PIXELS]; fill_frame(fl, 200);
+        cv_process(state, fl, 50);
+    }
+    TEST_ASSERT_EQUAL_INT(0, state.entries);
+    TEST_ASSERT_EQUAL_INT(0, state.exits);
+
+    uint8_t bright[CV_PIXELS]; fill_frame(bright, 200);
+    CVResult r = cv_process(state, bright, 50);
+    TEST_ASSERT_EQUAL_INT(0, r.fg_count);
+
+    // A walker over the adapted bright bg still counts once. Use a value that
+    // differs from the new bg by more than CV_DIFF_THRESH.
+    int rows[][2] = {{60,95},{30,95},{0,95},{0,60},{0,25},{0,10}};
+    for (int i = 0; i < 6; i++) {
+        uint8_t f[CV_PIXELS]; fill_frame(f, 200);
+        for (int y = rows[i][0]; y <= rows[i][1]; y++) {
+            for (int x = 48 - 5; x <= 48 + 5; x++) {
+                if (y >= 0 && y < CV_H && x >= 0 && x < CV_W) f[y * CV_W + x] = 100;
+            }
+        }
+        cv_process(state, f, 50);
+    }
+    for (int i = 0; i < CV_EVENT_QUIET_FRAMES + 1; i++) cv_process(state, bright, 50);
+
+    TEST_ASSERT_EQUAL_INT(1, state.entries);
+    TEST_ASSERT_EQUAL_INT(0, state.exits);
+}
+
+void test_invert_direction_makes_up_walker_exit() {
+    CVState state; cv_init(state);
+    prime_bg(state);
+
+    int rows[][2] = {{60,95},{30,95},{0,95},{0,60},{0,25},{0,10}};
+    for (int i = 0; i < 6; i++) {
+        uint8_t f[CV_PIXELS]; draw_walker(f, rows[i][0], rows[i][1], 48, 5);
+        cv_process(state, f, 50, true);
+    }
+    uint8_t bg[CV_PIXELS]; fill_frame(bg, 100);
+    for (int i = 0; i < CV_EVENT_QUIET_FRAMES + 1; i++) cv_process(state, bg, 50, true);
+
+    TEST_ASSERT_EQUAL_INT(0, state.entries);
+    TEST_ASSERT_EQUAL_INT(1, state.exits);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_no_change_no_event);
@@ -292,5 +380,9 @@ int main() {
     RUN_TEST(test_refractory_suppresses_back_to_back_fire);
     RUN_TEST(test_event_counts_after_refractory_expires);
     RUN_TEST(test_noise_below_enter_thresh_does_not_start_event);
+    RUN_TEST(test_walker_with_brief_flood_still_counts_entry);
+    RUN_TEST(test_brief_flood_without_walker_does_not_count);
+    RUN_TEST(test_sustained_flood_adapts_background);
+    RUN_TEST(test_invert_direction_makes_up_walker_exit);
     return UNITY_END();
 }

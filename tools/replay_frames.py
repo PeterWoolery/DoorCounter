@@ -4,8 +4,10 @@
 # Offline Python port of the event-based CV detector (firmware/lib/cv/cv.cpp).
 # Reads a .bin file produced by capture_frames.py and prints events.
 #
-# Purpose: iterate algorithm changes in seconds instead of minutes. All
-# constants match cv.h so baseline behavior matches firmware.
+# Purpose: iterate algorithm changes in seconds instead of minutes. This is a
+# port, so it can drift from cv.cpp; the defaults below mirror cv.h, but
+# tools/replay_cv.cpp runs the real firmware code and is the tool to use for
+# scoring a clip.
 #
 # Usage:
 #   python tools/replay_frames.py walk.bin
@@ -175,15 +177,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('path')
     ap.add_argument('--diff-thresh', dest='diff_thresh', type=int, default=30)
-    ap.add_argument('--enter', dest='enter_thresh', type=int, default=300)
-    ap.add_argument('--exit',  dest='exit_thresh',  type=int, default=200)
+    ap.add_argument('--enter', dest='enter_thresh', type=int, default=250)
+    ap.add_argument('--exit',  dest='exit_thresh',  type=int, default=150)
     ap.add_argument('--quiet', dest='quiet_frames', type=int, default=3)
     ap.add_argument('--min',   dest='min_frames',   type=int, default=5)
     ap.add_argument('--max',   dest='max_frames',   type=int, default=25)
-    ap.add_argument('--extent-top', dest='extent_top', type=int, default=10)
-    ap.add_argument('--extent-bot', dest='extent_bot', type=int, default=85)
-    ap.add_argument('--min-traj', dest='min_traj', type=float, default=15.0)
-    ap.add_argument('--refractory', dest='refractory', type=int, default=15)
+    ap.add_argument('--extent-top', dest='extent_top', type=int, default=25)
+    ap.add_argument('--extent-bot', dest='extent_bot', type=int, default=50)
+    ap.add_argument('--min-traj', dest='min_traj', type=float, default=5.0)
+    ap.add_argument('--refractory', dest='refractory', type=int, default=10)
     ap.add_argument('--quiet-log', action='store_true',
                     help='Suppress per-frame fg lines')
     args = ap.parse_args()

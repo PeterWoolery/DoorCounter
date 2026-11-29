@@ -29,6 +29,7 @@ void cv_init(CVState& state) {
     state.entries = 0;
     state.exits   = 0;
     state.last_fire_frame = 0;
+    state.flood_frames    = 0;
     event_reset(state);
 }
 
@@ -95,7 +96,7 @@ static void frame_diff(const uint8_t* frame, const uint8_t* bg,
 // Decide whether the just-ended event should fire and in which direction.
 // Up-through-frame (centroid excursion from high y toward low y) maps to
 // ENTRY per mount convention.
-static void finalize_event(CVState& s, CVResult& result) {
+static void finalize_event(CVState& s, CVResult& result, bool invert_direction) {
     if (s.event_frame_count < CV_EVENT_MIN_FRAMES) return;
     // Note: no MAX_FRAMES rejection here. An event that runs the full duration
     // may still be a valid walker whose fg_count stayed above EXIT_THRESH due
@@ -131,6 +132,7 @@ static void finalize_event(CVState& s, CVResult& result) {
     } else {
         is_entry = (up_score >= down_score);
     }
+    if (invert_direction) is_entry = !is_entry;
     if (is_entry) {
         s.entries++;
         result.entries_delta++;
@@ -146,7 +148,8 @@ static void finalize_event(CVState& s, CVResult& result) {
     result.fire_duration = s.event_frame_count;
 }
 
-CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t /*line_pct*/) {
+CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t /*line_pct*/,
+                    bool invert_direction) {
     CVResult result = {0, 0, 0, -1, -1, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0};
     state.frame_index++;
 
@@ -158,18 +161,6 @@ CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t /*line_pct*/) 
 
     static uint8_t fg[CV_PIXELS];
     frame_diff(frame, state.background, fg, CV_PIXELS);
-
-    // Running-average background blend: bg = (31*bg + frame)/32. Adapts to
-    // slow scene drift during idle periods. Frozen during an active event so
-    // the walker's signature is never absorbed — otherwise bg retains a
-    // "ghost" of the walker for ~30 frames after they leave, keeping fg_count
-    // elevated and preventing subsequent walkers from producing a clean
-    // trajectory.
-    if (!state.event_active) {
-        for (int i = 0; i < CV_PIXELS; i++) {
-            state.background[i] = (uint8_t)(((uint16_t)state.background[i] * 31 + frame[i]) >> 5);
-        }
-    }
 
     int fg_count = 0;
     int min_y = CV_H, max_y = -1;
@@ -190,17 +181,38 @@ CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t /*line_pct*/) 
     result.fg_max_y      = (fg_count > 0) ? max_y : -1;
     result.fg_centroid_y = (fg_count > 0) ? ((float)sum_y / fg_count) : -1.0f;
 
-    // Hard self-heal: if more than half the frame is fg, bg is catastrophically
-    // wrong. Snap and skip the event machine this frame.
-    if (fg_count > CV_PIXELS / 2) {
+    // Whole-frame flood tracking. A single frame over half the frame is held:
+    // it is not blended into bg and does not start an event. Only a run of
+    // CV_FLOOD_FRAMES consecutive flood frames means bg is catastrophically
+    // wrong, so snap and skip the event machine.
+    bool flood = fg_count > CV_PIXELS / 2;
+    if (flood) state.flood_frames++;
+    else       state.flood_frames = 0;
+
+    if (state.flood_frames >= CV_FLOOD_FRAMES) {
         memcpy(state.background, frame, CV_PIXELS);
         state.last_motion_frame = state.frame_index;
         if (state.event_active) event_reset(state);
+        state.flood_frames = 0;
         return result;
     }
 
-    // Diagnostic track management (no effect on counting).
-    bool motion = fg_count > CV_MIN_BLOB_PX;
+    // Running-average background blend: bg = (31*bg + frame)/32. Adapts to
+    // slow scene drift during idle periods. Frozen during an active event so
+    // the walker's signature is never absorbed — otherwise bg retains a
+    // "ghost" of the walker for ~30 frames after they leave, keeping fg_count
+    // elevated and preventing subsequent walkers from producing a clean
+    // trajectory. Flood hold frames are also frozen so a large subject is not
+    // baked into bg.
+    if (!state.event_active && !flood) {
+        for (int i = 0; i < CV_PIXELS; i++) {
+            state.background[i] = (uint8_t)(((uint16_t)state.background[i] * 31 + frame[i]) >> 5);
+        }
+    }
+
+    // Diagnostic track management (no effect on counting). Skipped on flood
+    // frames, as before, so the blob fill never has to walk a whole frame.
+    bool motion = !flood && fg_count > CV_MIN_BLOB_PX;
     if (motion) {
         state.last_motion_frame = state.frame_index;
         auto centroids = find_centroids(fg);
@@ -253,7 +265,7 @@ CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t /*line_pct*/) 
         (state.frame_index - state.last_fire_frame) < CV_EVENT_REFRACTORY_FRAMES;
 
     if (!state.event_active) {
-        if (!in_refractory && fg_count >= CV_EVENT_ENTER_THRESH) {
+        if (!flood && !in_refractory && fg_count >= CV_EVENT_ENTER_THRESH) {
             state.event_active      = true;
             state.event_start_frame = state.frame_index;
             state.event_frame_count = 1;
@@ -268,8 +280,8 @@ CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t /*line_pct*/) 
         }
     } else {
         state.event_frame_count++;
-        if (fg_count > state.event_peak_n) state.event_peak_n = fg_count;
-        if (fg_count > 0) {
+        if (!flood && fg_count > state.event_peak_n) state.event_peak_n = fg_count;
+        if (!flood && fg_count > 0) {
             state.event_last_c = result.fg_centroid_y;
             if (result.fg_centroid_y < state.event_min_c) state.event_min_c = result.fg_centroid_y;
             if (result.fg_centroid_y > state.event_max_c) state.event_max_c = result.fg_centroid_y;
@@ -279,7 +291,7 @@ CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t /*line_pct*/) 
         if (fg_count < CV_EVENT_EXIT_THRESH) {
             state.event_quiet_count++;
             if (state.event_quiet_count >= CV_EVENT_QUIET_FRAMES) {
-                finalize_event(state, result);
+                finalize_event(state, result, invert_direction);
                 event_reset(state);
                 memcpy(state.background, frame, CV_PIXELS);
             }
@@ -292,7 +304,7 @@ CVResult cv_process(CVState& state, const uint8_t* frame, uint8_t /*line_pct*/) 
                 // poisons subsequent events. If a walker truly is mid-frame
                 // they'll get absorbed into bg, but that's a rare corner
                 // beaten by the common case of stale bg chaining events.
-                finalize_event(state, result);
+                finalize_event(state, result, invert_direction);
                 event_reset(state);
                 memcpy(state.background, frame, CV_PIXELS);
             }

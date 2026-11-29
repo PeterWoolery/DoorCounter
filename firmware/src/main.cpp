@@ -128,7 +128,7 @@ static void task_camera(void*) {
                 s_sensing.counting_enabled=ready && clock_ok && valid && !s_recovered && !s_close_requested;
                 CVResult r{};
                 if(captured && s_sensing.counting_enabled) {
-                    r=cv_process(g_cv,frame,g_cfg.line_offset);
+                    r=cv_process(g_cv,frame,g_cfg.line_offset,g_cfg.invert_dir);
                     s_active.end=now;s_active.entries=g_cv.entries;s_active.exits=g_cv.exits;
                     ++s_sensing.samples_processed;s_sensing.last_sample_uptime_s=uptime_s;s_sensing.last_sample_utc=now;
                 } else ++s_sensing.skipped_samples;

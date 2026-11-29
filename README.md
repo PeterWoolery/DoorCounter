@@ -414,6 +414,10 @@ python tools/flash_device.py \
   --line-offset 50
 ```
 
+Add `--invert-direction` when the camera is mounted the other way round, so
+that entries and exits are swapped (default: motion up through the frame is an
+entry).
+
 Secret is stored in `.agent/dc-0002-secret` (gitignored). Server must already
 know this secret — do not rotate without updating the server side.
 
@@ -483,6 +487,7 @@ DoorCounter/
 ├── tools/
 │   ├── flash_device.py    — NVS provisioning script
 │   ├── ota_push.py        — OTA push script
+│   ├── replay_cv.cpp      — replay a captured clip through the real cv.cpp and score it against a manual tally
 │   └── serial_monitor.py  — reset + read serial with timestamps (diagnostic)
 ├── docs/
 │   ├── server-prompt-crossing-cooldown.md — server-side coordination notes
